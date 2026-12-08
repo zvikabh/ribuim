@@ -5,21 +5,29 @@ import { usePreferences } from "../composables/usePreferences.js";
 
 const dialogOpen = ref(false);
 const noteId = ref(null);
-const noteRef = ref(null);
+const openedNote = ref(null);
 const inputValue = ref("");
 
 export function openShareDialog(note) {
   noteId.value = note.id;
-  noteRef.value = note;
+  openedNote.value = note;
   inputValue.value = "";
   dialogOpen.value = true;
 }
 
 export default {
   setup() {
-    const { shareNote, unshareNote } = useNotes();
+    const { notes, shareNote, unshareNote } = useNotes();
     const { currentUser } = useAuth();
     const { allUsers, getUserByEmail } = usePreferences();
+
+    // Every snapshot replaces the note objects in `notes`, so the object passed
+    // to openShareDialog goes stale on the first write. Look the note up by id
+    // to follow it, falling back to the opened copy if it has disappeared
+    // (e.g. deleted from another device while the dialog is open).
+    const noteRef = computed(() =>
+      notes.value.find(n => n.id === noteId.value) || openedNote.value
+    );
 
     const sharedWith = computed(() =>
       (noteRef.value?.sharedWith || []).map(email => getUserByEmail(email))
@@ -52,7 +60,7 @@ export default {
     function close() {
       dialogOpen.value = false;
       noteId.value = null;
-      noteRef.value = null;
+      openedNote.value = null;
     }
 
     function onKeydown(e) {
