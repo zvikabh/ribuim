@@ -2,7 +2,7 @@ import { ref, computed, watch } from "vue";
 import { useNotes } from "./useNotes.js";
 import { usePushNotifications } from "./usePushNotifications.js";
 
-const { notes, markReminderDone, dismissReminder } = useNotes();
+const { notes, loading, markReminderDone, dismissReminder } = useNotes();
 const { registerPush } = usePushNotifications();
 
 const activeBanners = ref([]);
@@ -104,8 +104,19 @@ setInterval(() => {
 const knownSharedIds = new Set();
 let sharedInitialized = false;
 
-watch(notes, (current) => {
-  const sharedNotes = current.filter(n => !n._isOwner && !n.trashedAt);
+// `notes` fills in stages on startup (owned and shared notes arrive from
+// separate listeners), so take the baseline only once both have loaded.
+// Taking it earlier made every already-shared note look new, re-notifying
+// about all of them on each page load. Trashed notes stay in the baseline so
+// trashing and restoring a shared note doesn't announce it again.
+watch([notes, loading], ([current, isLoading]) => {
+  if (isLoading) {
+    // (Re)subscribing, e.g. after signing in as another user: start over.
+    knownSharedIds.clear();
+    sharedInitialized = false;
+    return;
+  }
+  const sharedNotes = current.filter(n => !n._isOwner);
   if (!sharedInitialized) {
     for (const n of sharedNotes) knownSharedIds.add(n.id);
     sharedInitialized = true;
@@ -114,6 +125,7 @@ watch(notes, (current) => {
   for (const note of sharedNotes) {
     if (knownSharedIds.has(note.id)) continue;
     knownSharedIds.add(note.id);
+    if (note.trashedAt) continue;
     const title = note.title || "(untitled note)";
     if (typeof Notification !== "undefined" &&
         Notification.permission === "granted") {
@@ -129,7 +141,7 @@ watch(notes, (current) => {
   for (const id of [...knownSharedIds]) {
     if (!sharedNotes.find(n => n.id === id)) knownSharedIds.delete(id);
   }
-}, { deep: true });
+});
 
 // ---------- Favicon badge ----------
 
