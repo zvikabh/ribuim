@@ -7,6 +7,7 @@ import { useAutocomplete } from "../composables/useAutocomplete.js";
 import { usePreferences } from "../composables/usePreferences.js";
 import { useCreateNote } from "../composables/useCreateNote.js";
 import { useItemSelection } from "../composables/useItemSelection.js";
+import { useConfirmDialog } from "../composables/useConfirmDialog.js";
 import ChecklistItem from "./ChecklistItem.js";
 import ReminderBadge from "./ReminderBadge.js";
 import ReminderPicker from "./ReminderPicker.js";
@@ -69,13 +70,14 @@ export default {
       updateTitle, trashNote, restoreNote, deleteNotePermanently,
       setReminder, clearReminder, markReminderDone, restoreReminder,
       insertItem, deleteItem, restoreItem, setItemChecked, setItemsChecked, setItemLabel, setItemOrder,
-      newItemId, setPinned, isPinnedForMe
+      newItemId, setPinned, isPinnedForMe, leaveSharedNote
     } = useNotes();
     const { pushUndo, recordLabelEdit } = useUndo();
     const { complete } = useAutocomplete();
     const { preferences } = usePreferences();
     const { requestScrollToNote, duplicateNoteAction } = useCreateNote();
     const { isSelected, clearSelection } = useItemSelection();
+    const { confirm } = useConfirmDialog();
 
     // N = max items before the note collapses (user-configurable, 5-15).
     // When collapsed we show N-4 items, so the smallest "+N more" is +5.
@@ -681,6 +683,20 @@ export default {
         () => trashNote(noteId));
     }
 
+    // Confirmed up front rather than offered as an undo: once removed, the user
+    // no longer has access to the note, so they can't add themselves back.
+    async function onLeave() {
+      const noteId = props.note.id;
+      const confirmed = await confirm({
+        title: "Remove shared note",
+        message: `Remove ${noteName(props.note.title)} from your notes? Its owner will keep it, but you'll need them to share it again to get it back.`,
+        confirmLabel: "Remove",
+        variant: "danger"
+      });
+      if (!confirmed) return;
+      leaveSharedNote(noteId).catch(err => console.error("leaveSharedNote failed:", err));
+    }
+
     function onRestore() {
       const noteId = props.note.id;
       restoreNote(noteId);
@@ -735,7 +751,7 @@ export default {
       onItemEnterPressed, onItemBackspaceEmpty, onItemNavigate,
       addNewItem,
       hasItems, allChecked, onCheckAll,
-      isTrashed, isOwner, onTrash, onRestore, onDeletePermanently, onTogglePin, isPinned,
+      isTrashed, isOwner, onTrash, onLeave, onRestore, onDeletePermanently, onTogglePin, isPinned,
       onSetReminder, onClearReminder, onMarkReminderDone,
       hasActiveReminder, searchQuery, onShare, onDuplicate,
       isSelected
@@ -915,6 +931,12 @@ export default {
                 @click="onTrash"
                 title="Move to trash">
           <i class="bi bi-trash"></i>
+        </button>
+        <button v-else
+                class="note-action-btn danger"
+                @click="onLeave"
+                title="Remove from my notes">
+          <i class="bi bi-person-dash"></i>
         </button>
       </div>
     </div>

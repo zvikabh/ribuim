@@ -179,10 +179,12 @@ const sortedNotes = computed(() => {
   return [...withReminder, ...withoutReminder];
 });
 
+// Only the owner can trash a note, so a shared note its owner has trashed doesn't
+// belong in this user's Trash (it's simply gone until the owner restores it).
 const trashedNotes = computed(() => {
   const toMs = (ts) => ts && typeof ts.toMillis === "function" ? ts.toMillis() : 0;
   return notes.value
-    .filter(n => !!n.trashedAt)
+    .filter(n => n._isOwner && n.trashedAt)
     .sort((a, b) => toMs(b.trashedAt) - toMs(a.trashedAt));
 });
 
@@ -310,6 +312,13 @@ async function unshareNote(noteId, email) {
   } catch (err) {
     if (err.code !== "not-found") throw err;
   }
+}
+
+// Remove a note someone else shared with the current user. Only the owner can
+// share it again, so this can't be undone.
+async function leaveSharedNote(noteId) {
+  const email = currentUser.value?.email;
+  if (email) await unshareNote(noteId, email);
 }
 
 async function addLabel(noteId, label) {
@@ -699,6 +708,7 @@ export function useNotes() {
     removeLabel,
     shareNote,
     unshareNote,
+    leaveSharedNote,
     setPinned,
     isPinnedForMe,
     newItemId,
