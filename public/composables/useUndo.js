@@ -1,4 +1,7 @@
 import { ref, computed } from "vue";
+import { useNotes } from "./useNotes.js";
+
+const { localWritesApplied } = useNotes();
 
 const undoStack = ref([]);
 const redoStack = ref([]);
@@ -78,37 +81,44 @@ const nextRedoAction = computed(() =>
   redoStack.value.length ? redoStack.value[redoStack.value.length - 1].description : ""
 );
 
-async function undo() {
+// Move the top entry of one stack to the other and run its `action` ("undo" or
+// "redo"). The write takes effect locally at once, but its promise only settles
+// when the server responds, which can take arbitrarily long on a poor
+// connection. So don't wait for it; just drop the entry if the write is refused.
+function moveTop(from, to, action) {
+  if (!from.value.length) return;
+  const entry = from.value[from.value.length - 1];
+  from.value = from.value.slice(0, -1);
+  to.value = [...to.value, entry];
+  (async () => entry[action]?.())().catch((err) => {
+    console.warn(`${action} failed:`, err);
+    to.value = to.value.filter(e => e !== entry);
+  });
+}
+
+function undo() {
   flushPendingEdits(); // so the most recent typing is undoable first
-  if (!undoStack.value.length) return;
-  const entry = undoStack.value[undoStack.value.length - 1];
-  undoStack.value = undoStack.value.slice(0, -1);
-  try {
-    await entry.undo();
-    redoStack.value = [...redoStack.value, entry];
-  } catch (err) {
-    console.warn("Undo failed:", err);
-  }
+  moveTop(undoStack, redoStack, "undo");
 }
 
-async function redo() {
-  if (!redoStack.value.length) return;
-  const entry = redoStack.value[redoStack.value.length - 1];
-  redoStack.value = redoStack.value.slice(0, -1);
-  try {
-    if (entry.redo) await entry.redo();
-    undoStack.value = [...undoStack.value, entry];
-  } catch (err) {
-    console.warn("Redo failed:", err);
-  }
+function redo() {
+  moveTop(redoStack, undoStack, "redo");
 }
 
-// Undo / redo several actions in sequence (for the history dialog).
+// Undo / redo several actions in sequence (for the history dialog). Some of
+// them read the note's current state (e.g. to put an item back in its place),
+// so each has to be applied locally before the next one runs.
 async function undoMany(count) {
-  for (let i = 0; i < count && undoStack.value.length; i++) await undo();
+  for (let i = 0; i < count && undoStack.value.length; i++) {
+    undo();
+    await localWritesApplied();
+  }
 }
 async function redoMany(count) {
-  for (let i = 0; i < count && redoStack.value.length; i++) await redo();
+  for (let i = 0; i < count && redoStack.value.length; i++) {
+    redo();
+    await localWritesApplied();
+  }
 }
 
 function clearStack() {

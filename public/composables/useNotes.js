@@ -4,7 +4,8 @@ import {
   query,
   where,
   onSnapshot,
-  addDoc,
+  onSnapshotsInSync,
+  setDoc,
   updateDoc,
   deleteDoc,
   doc,
@@ -45,9 +46,17 @@ function mergeNotes(email) {
   notes.value = merged;
 }
 
+// By default Firestore reads a serverTimestamp() field as null until the server
+// has acknowledged the write. On a poor connection that left a trashed note on
+// screen (no trashedAt yet) and sorted a new one last (no createdAt yet), so use
+// the local time as an estimate until the real value arrives.
+function noteData(docSnap) {
+  return docSnap.data({ serverTimestamps: "estimate" });
+}
+
 function applyDocChanges(map, snapshot, email) {
   snapshot.docChanges().forEach((change) => {
-    const data = change.doc.data();
+    const data = noteData(change.doc);
     if (change.type === "removed") {
       map.delete(change.doc.id);
     } else {
@@ -93,7 +102,7 @@ function startListener(email) {
             // while we were detached are dropped (incremental docChanges from
             // a new listener never report those removals).
             map.clear();
-            snapshot.forEach((d) => map.set(d.id, d.data()));
+            snapshot.forEach((d) => map.set(d.id, noteData(d)));
             fresh = false;
             mergeNotes(email);
           } else {
@@ -196,33 +205,47 @@ function isPinnedForMe(note) {
   return note.pinned === true && note.ownerEmail === email;
 }
 
-async function createNote() {
+// Resolves once every write made so far shows up in `notes`. Unlike the promise
+// a write returns, this doesn't wait for the server, so it works offline too:
+// Firestore handles its operations in order, and only reports a new
+// snapshots-in-sync listener after the earlier writes reached our listeners.
+function localWritesApplied() {
+  return new Promise((resolve) => {
+    const unsubscribe = onSnapshotsInSync(db, () => {
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+// Create a note and return its id right away, without waiting for the server
+// to confirm (see localWritesApplied for when it shows up in `notes`).
+function createNote({ title = "", items = {}, itemOrder = [], labels = [] } = {}) {
   const email = currentUser.value?.email;
   if (!email) return null;
-  const docRef = await addDoc(collection(db, "notes"), {
+  const docRef = doc(collection(db, "notes"));
+  setDoc(docRef, {
     ownerEmail: email,
-    title: "",
+    title,
     createdAt: serverTimestamp(),
     reminderAt: null,
     reminderRecurrence: "none",
     reminderDone: false,
     reminderDismissed: false,
     notificationSent: false,
-    items: {},
-    itemOrder: [],
-    labels: [],
+    items,
+    itemOrder,
+    labels,
     sharedWith: [],
     pinnedBy: []
-  });
+  }).catch((err) => console.error("createNote failed:", err));
   return docRef.id;
 }
 
 // Create a fresh note that copies an existing note's items (all reset to
 // unchecked) and a localized "Copy of" title. The copy is deliberately a plain
 // personal note: no labels, no reminder, and not shared with anyone.
-async function duplicateNote(noteId) {
-  const email = currentUser.value?.email;
-  if (!email) return null;
+function duplicateNote(noteId) {
   const source = notes.value.find(n => n.id === noteId);
   if (!source) return null;
 
@@ -242,22 +265,7 @@ async function duplicateNote(noteId) {
   const prefix = isRtlText(srcTitle) ? "עותק של " : "Copy of ";
   const title = srcTitle ? prefix + srcTitle : prefix.trim();
 
-  const docRef = await addDoc(collection(db, "notes"), {
-    ownerEmail: email,
-    title,
-    createdAt: serverTimestamp(),
-    reminderAt: null,
-    reminderRecurrence: "none",
-    reminderDone: false,
-    reminderDismissed: false,
-    notificationSent: false,
-    items: newItems,
-    itemOrder: newOrder,
-    labels: [],
-    sharedWith: [],
-    pinnedBy: []
-  });
-  return docRef.id;
+  return createNote({ title, items: newItems, itemOrder: newOrder });
 }
 
 // Pin/unpin the note for the current user only (adds/removes their email from
@@ -664,6 +672,7 @@ export function useNotes() {
     trashedNotes,
     loading,
     accessDenied,
+    localWritesApplied,
     createNote,
     duplicateNote,
     trashNote,

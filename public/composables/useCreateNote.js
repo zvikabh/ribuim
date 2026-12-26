@@ -9,26 +9,24 @@ import { useUndo } from "./useUndo.js";
 const pendingScrollId = ref(null);
 
 export function useCreateNote() {
-  const { notes, createNote, duplicateNote, addLabel, trashNote, restoreNote } = useNotes();
+  const { notes, createNote, duplicateNote, localWritesApplied, trashNote, restoreNote } = useNotes();
   const { currentView, setView } = useView();
   const { pushUndo } = useUndo();
 
   async function createNoteAction() {
     const view = currentView.value;
-    const id = await createNote();
+    const inLabel = view.type === "label";
+    const id = createNote({ labels: inLabel ? [view.value] : [] });
     if (!id) return null;
-    if (view.type === "label") {
-      await addLabel(id, view.value);
-    } else if (view.type !== "all") {
-      setView({ type: "all" });
-    }
+    if (!inLabel && view.type !== "all") setView({ type: "all" });
     pushUndo("Created a new note", () => trashNote(id), () => restoreNote(id));
+    await localWritesApplied(); // the grid can only scroll to a note it has
     pendingScrollId.value = { id, focus: true };
     return id;
   }
 
   async function duplicateNoteAction(noteId) {
-    const id = await duplicateNote(noteId);
+    const id = duplicateNote(noteId);
     if (!id) return null;
     // The copy has no labels/reminder and isn't shared, so it won't appear in a
     // filtered view; switch to All so it's visible to scroll to. Don't steal
@@ -37,6 +35,7 @@ export function useCreateNote() {
     const srcTitle = notes.value.find(n => n.id === noteId)?.title;
     const srcName = srcTitle ? `"${srcTitle}"` : "an untitled note";
     pushUndo(`Duplicated ${srcName}`, () => trashNote(id), () => restoreNote(id));
+    await localWritesApplied();
     pendingScrollId.value = { id, focus: false };
     return id;
   }
